@@ -316,53 +316,24 @@ String _obterTipoParte(String nomeCampo) {
 }
 
 // ============ MÉTODO DE REMOÇÃO ESPECÍFICA ============
-Future<void> _removerDesignacaoEspecifica(
-  String nomeIrmao, 
-  String tipoParte,
-  String semana,
-) async {
-  if (nomeIrmao.isEmpty || nomeIrmao == "---") return;
-  
-  print("🗑️  Removendo designação: $nomeIrmao - $tipoParte");
-  
+Future<void> _removerDesignacaoEspecifica(String tipoParte, String semana) async {
   try {
-    // 1. Busca o ID do irmão pelo nome
-    final usuariosSnapshot = await FirebaseFirestore.instance
-        .collection('usuarios')
-        .where('nome', isEqualTo: nomeIrmao)
-        .limit(1)
-        .get();
-    
-    if (usuariosSnapshot.docs.isEmpty) {
-      print("   ⚠️  Irmão não encontrado no banco");
-      return;
-    }
-    
-    final idIrmao = usuariosSnapshot.docs.first.data()['id_irmao'] ?? '';
-    
-    if (idIrmao.isEmpty) {
-      print("   ⚠️  ID do irmão está vazio");
-      return;
-    }
-    
-    // 2. Busca a designação EXATA para remover
-    final designacoesSnapshot = await FirebaseFirestore.instance
+    print("🗑️ Tentando remover: $tipoParte na semana $semana");
+    final snapshot = await FirebaseFirestore.instance
         .collection('designacoes')
-        .where('id_irmao', isEqualTo: idIrmao)
         .where('tipo_parte', isEqualTo: tipoParte)
         .where('semana', isEqualTo: semana)
-        .limit(1)
         .get();
-    
-    if (designacoesSnapshot.docs.isNotEmpty) {
-      await designacoesSnapshot.docs.first.reference.delete();
-      print("   ✅ Designação REMOVIDA do Firestore");
-    } else {
-      print("   ℹ️  Designação não existia (ou já foi removida)");
+
+    for (var doc in snapshot.docs) {
+      await doc.reference.delete();
     }
     
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text("🗑️ $tipoParte removido!"), backgroundColor: Colors.red),
+    );
   } catch (e) {
-    print("   ❌ Erro ao remover: $e");
+    print("❌ Erro ao remover: $e");
   }
 }
 
@@ -428,7 +399,7 @@ Future<void> _removerDesignacoesDeCamposLimpos() async {
         final tipoParte = _obterTipoParte(nomeCampo);
         print("   📝 Campo '$nomeCampo' mudou: '$nomeNoFirestore' → '$nomeNoCampo'");
         
-        await _removerDesignacaoEspecifica(nomeNoFirestore, tipoParte, semana);
+        await _removerDesignacaoEspecifica(nomeNoFirestore, tipoParte,);
         removidas++;
       }
     }
@@ -540,16 +511,54 @@ Future<void> _criarDesignacaoParaIrmaoComVerificacao(
       });
     }
   }
-  
-  
-  
-  
-  
-  
-  
-  
-  
+
   void _carregarDadosDaSemana() async {
+
+    String _obterTipoParte(String chave) {
+    const nomes = {
+      'meio_pres': 'Presidente',
+      'meio_ora_ini': 'Oração Inicial',
+      'meio_leitura_biblia': 'Leitura da Bíblia',
+      'meio_dirigente_estudo': 'Dirigente do Estudo',
+      'meio_leitor_estudo': 'Leitor do Estudo',
+      'fim_pres': 'Presidente (FDS)',
+      'fim_ora': 'Oração (FDS)',
+      'fim_dir': 'Dirigente da Sentinela',
+      'fim_lei': 'Leitor da Sentinela',
+    };
+    return nomes[chave] ?? chave;
+  }
+
+ 
+
+  // Cria ou atualiza a designação no banco
+  Future<void> _criarDesignacaoParaIrmaoComVerificacao(String nomeIrmao, String tipoParte, String semana) async {
+    if (nomeIrmao.isEmpty || nomeIrmao == "---") return;
+    try {
+      final usuariosSnapshot = await FirebaseFirestore.instance
+          .collection('usuarios')
+          .where('nome', isEqualTo: nomeIrmao)
+          .limit(1)
+          .get();
+      
+      if (usuariosSnapshot.docs.isEmpty) return;
+      final idIrmao = usuariosSnapshot.docs.first.data()['id_irmao'] ?? '';
+
+      // ID Único para não sobrepor partes diferentes na mesma semana
+      String idDoc = "${nomeIrmao}_${tipoParte}_${semana}".replaceAll(' ', '_').replaceAll('/', '-');
+
+      await FirebaseFirestore.instance.collection('designacoes').doc(idDoc).set({
+        'id_irmao': idIrmao,
+        'nome': nomeIrmao,
+        'tipo_parte': tipoParte,
+        'semana': semana,
+        'data_designacao': FieldValue.serverTimestamp(),
+        'status': 'pendente',
+      }, SetOptions(merge: true));
+    } catch (e) {
+      print("Erro ao criar: $e");
+    }
+  }
 
 // Verificação de segurança
     if (nomesSemanas.isEmpty) {
@@ -699,9 +708,16 @@ Future<void> _criarDesignacaoParaIrmaoComVerificacao(
     'meio_dirigente_estudo': _meioDirigenteEstudo, 'meio_leitor_estudo': _meioLeitorEstudo,
   };
 
-  for (var entry in camposMeio.entries) {
-    if (entry.value.text.isNotEmpty && entry.value.text != "---") {
-      await _criarDesignacaoParaIrmaoComVerificacao(entry.value.text, _obterTipoParte(entry.key), semana);
+ for (var entry in camposMeio.entries) {
+    final nome = entry.value.text.trim();
+    final tipo = _obterTipoParte(entry.key);
+
+    if (nome.isNotEmpty && nome != "---") {
+      await _criarDesignacaoParaIrmaoComVerificacao(nome, tipo, semana);
+    } else {
+      // Aqui passamos os 3 argumentos: o nome antigo (se soubermos) ou limpamos pelo tipo/semana
+      // Para garantir a limpeza total de campos vazios:
+      await _removerDesignacaoEspecifica(tipo, semana);
     }
   }
   
@@ -731,10 +747,15 @@ Future<void> _criarDesignacaoParaIrmaoComVerificacao(
     };
 
     for (var entry in camposFim.entries) {
-      if (entry.value.text.isNotEmpty && entry.value.text != "---") {
-        await _criarDesignacaoParaIrmaoComVerificacao(entry.value.text, _obterTipoParte(entry.key), semana);
-      }
+    final nome = entry.value.text.trim();
+    final tipo = _obterTipoParte(entry.key);
+
+    if (nome.isNotEmpty && nome != "---") {
+      await _criarDesignacaoParaIrmaoComVerificacao(nome, tipo, semana);
+    } else {
+      await _removerDesignacaoEspecifica(nome, tipo,);
     }
+  }
 
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text("✅ Fim de Semana salvo!"), backgroundColor: Colors.orange),
@@ -878,60 +899,64 @@ if (_carregandoSemanas) {
           ),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                _subTitulo("CONFIGURAÇÃO DE EXIBIÇÃO"),
-                Row(
-                  children: [
-                    Expanded(child: _campoAdmin("Mês Ativo", _ctrlMesAtivo, Colors.black)),
-                    Expanded(child: _campoAdmin("Texto da Aba", TextEditingController(text: nomesSemanas[semanaAtiva]), const Color.fromARGB(255, 7, 7, 7)!, readOnly: true)),
-                  ],
-                ),
-                const SizedBox(height: 20),
-                _subTitulo("MEIO DE SEMANA"),
-                _campoAdmin("Presidente", _meioPres, Colors.blue[900]!),
-                _campoAdmin("Oração Inicial", _meioOraIni, Colors.blue[900]!),
-                _campoAdmin("Tesouros da Palavra de Deus", _meioTesourosPalavra, Colors.blue[900]!),
-                _campoAdmin("Joias Espirituais", _meioJoiasEspirituais, Colors.blue[900]!),
-                _campoAdmin("Leitura da Bíblia", _meioLeituraBiblia, Colors.blue[900]!),
-                _campoAdmin("Iniciando Conversas", _meioIniciandoConversas, Colors.blue[900]!),
-                _campoAdmin("Cultivando o Interesse", _meioCultivandoInteresse, Colors.blue[900]!),
-                _campoAdmin("Fazendo Discípulos", _meioFazendoDiscipulos, Colors.blue[900]!),
-                _campoAdmin("Cântico", _meioCanticoMeio, Colors.blue[900]!),
-                _campoAdmin("Discurso", _meioDiscurso, Colors.blue[900]!),
-                _campoAdmin("Necessidades Locais", _meioNecessidadesLocais, Colors.blue[900]!),
-                _campoAdmin("Estudo Bíblico de Congregação", _meioEstudoBiblico, Colors.blue[900]!),
-                _campoAdmin("Dirigente", _meioDirigenteEstudo, Colors.blue[900]!),
-                _campoAdmin("Leitor", _meioLeitorEstudo, Colors.blue[900]!),
-                _campoAdmin("Comentários Finais", _meioComentariosFinais, Colors.blue[900]!),
-                _campoAdmin("Cântico", _meioCanticoFim, Colors.blue[900]!),
-                _campoAdmin("Oração Final", _meioOraFim, Colors.blue[900]!),
-                const SizedBox(height: 20),
-                _subTitulo("FIM DE SEMANA"),
-                _campoAdmin("Presidente", _fimPres, Colors.orange[900]!),
-                _campoAdmin("Cântico N°", _fimCan, Colors.orange[900]!),
-                _campoAdmin("Tema do Discurso", _fimDis, Colors.orange[900]!),
-                _campoAdmin("Orador", _fimOra, Colors.orange[900]!),
-                _campoAdmin("Congregação", _fimCon, Colors.orange[900]!),
-                _campoAdmin("Tema da Sentinela", _fimSen, Colors.orange[900]!),
-                _campoAdmin("Dirigente", _fimDir, Colors.orange[900]!),
-                _campoAdmin("Leitor", _fimLei, Colors.orange[900]!),
-                const SizedBox(height: 20),
-                _subTitulo("LIMPEZA E EQUIPES (IDs)"),
-                _campoAdmin("Responsável Pela Limpeza", _responsavelLimpezaApp, Colors.green[700]!),
-                Card(
-                  color: Colors.yellow[50],
-                  child: Padding(
-                    padding: const EdgeInsets.all(8.0),
-                    child: Column(
-                      children: [
-                        _campoAdmin("Coordenador do Grupo", _limpG1Coord, Colors.black),
-                        _campoAdmin("IDs dos 10 Ajudantes", _limpG1Ajud, Colors.red[900]!),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 30),
+  padding: const EdgeInsets.all(16),
+  children: [
+    _subTitulo("CONFIGURAÇÃO DE EXIBIÇÃO"),
+    Row(
+      children: [
+        Expanded(child: _campoAdmin("Mês Ativo", _ctrlMesAtivo, Colors.black)),
+        Expanded(child: _campoAdmin("Texto da Aba", TextEditingController(text: nomesSemanas[semanaAtiva]), Colors.black, readOnly: true)),
+      ],
+    ),
+    const SizedBox(height: 20),
+    
+   _subTitulo("MEIO DE SEMANA"),
+_campoAdmin("Presidente", _meioPres, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Presidente", nomesSemanas[semanaAtiva])),
+_campoAdmin("Oração Inicial", _meioOraIni, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Oração Inicial", nomesSemanas[semanaAtiva])),
+_campoAdmin("Tesouros da Palavra", _meioTesourosPalavra, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Tesouros da Palavra", nomesSemanas[semanaAtiva])),
+_campoAdmin("Joias Espirituais", _meioJoiasEspirituais, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Joias Espirituais", nomesSemanas[semanaAtiva])),
+_campoAdmin("Leitura da Bíblia", _meioLeituraBiblia, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Leitura da Bíblia", nomesSemanas[semanaAtiva])),
+_campoAdmin("Iniciando Conversas", _meioIniciandoConversas, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Iniciando Conversas", nomesSemanas[semanaAtiva])),
+_campoAdmin("Cultivando Interesse", _meioCultivandoInteresse, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Cultivando Interesse", nomesSemanas[semanaAtiva])),
+_campoAdmin("Fazendo Discípulos", _meioFazendoDiscipulos, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Fazendo Discípulos", nomesSemanas[semanaAtiva])),
+_campoAdmin("Cântico", _meioCanticoMeio, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Cântico", nomesSemanas[semanaAtiva])),
+_campoAdmin("Discurso", _meioDiscurso, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Discurso", nomesSemanas[semanaAtiva])),
+_campoAdmin("Necessidades Locais", _meioNecessidadesLocais, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Necessidades Locais", nomesSemanas[semanaAtiva])),
+_campoAdmin("Estudo Bíblico", _meioEstudoBiblico, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Estudo Bíblico", nomesSemanas[semanaAtiva])),
+_campoAdmin("Dirigente do Estudo", _meioDirigenteEstudo, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Dirigente do Estudo", nomesSemanas[semanaAtiva])),
+_campoAdmin("Leitor do Estudo", _meioLeitorEstudo, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Leitor do Estudo", nomesSemanas[semanaAtiva])),
+_campoAdmin("Comentários Finais", _meioComentariosFinais, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Comentários Finais", nomesSemanas[semanaAtiva])),
+_campoAdmin("Cântico Final", _meioCanticoFim, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Cântico Final", nomesSemanas[semanaAtiva])),
+_campoAdmin("Oração Final", _meioOraFim, Colors.blue[900]!, onDelete: () => _removerDesignacaoEspecifica("Oração Final", nomesSemanas[semanaAtiva])),
+    
+    const SizedBox(height: 20),
+    
+    _subTitulo("FIM DE SEMANA"),
+_campoAdmin("Presidente (FDS)", _fimPres, Colors.orange[900]!, onDelete: () => _removerDesignacaoEspecifica("Presidente (FDS)", nomesSemanas[semanaAtiva])),
+_campoAdmin("Cântico N°", _fimCan, Colors.orange[900]!, onDelete: () => _removerDesignacaoEspecifica("Cântico", nomesSemanas[semanaAtiva])),
+_campoAdmin("Tema do Discurso", _fimDis, Colors.orange[900]!, onDelete: () => _removerDesignacaoEspecifica("Discurso Público", nomesSemanas[semanaAtiva])),
+_campoAdmin("Orador", _fimOra, Colors.orange[900]!, onDelete: () => _removerDesignacaoEspecifica("Orador", nomesSemanas[semanaAtiva])),
+_campoAdmin("Congregação", _fimCon, Colors.orange[900]!, onDelete: () => _removerDesignacaoEspecifica("Congregação", nomesSemanas[semanaAtiva])),
+_campoAdmin("Tema da Sentinela", _fimSen, Colors.orange[900]!, onDelete: () => _removerDesignacaoEspecifica("Tema da Sentinela", nomesSemanas[semanaAtiva])),
+_campoAdmin("Dirigente da Sentinela", _fimDir, Colors.orange[900]!, onDelete: () => _removerDesignacaoEspecifica("Dirigente da Sentinela", nomesSemanas[semanaAtiva])),
+_campoAdmin("Leitor da Sentinela", _fimLei, Colors.orange[900]!, onDelete: () => _removerDesignacaoEspecifica("Leitor da Sentinela", nomesSemanas[semanaAtiva])),
+    
+    const SizedBox(height: 20),
+    _subTitulo("LIMPEZA E EQUIPES (IDs)"),
+    _campoAdmin("Responsável Limpeza", _responsavelLimpezaApp, Colors.green[700]!),
+    Card(
+      color: Colors.yellow[50],
+      child: Padding(
+        padding: const EdgeInsets.all(8.0),
+        child: Column(
+          children: [
+            _campoAdmin("Coordenador", _limpG1Coord, Colors.black),
+            _campoAdmin("IDs Ajudantes", _limpG1Ajud, Colors.red[900]!),
+          ],
+        ),
+      ),
+    ),
+    const SizedBox(height: 30),
                 _subTitulo("AÇÕES DO ADMINISTRADOR"),
                 Container(
                   padding: const EdgeInsets.all(12),
@@ -1070,45 +1095,33 @@ if (_carregandoSemanas) {
   );
 }
 
- Widget _campoAdmin(String label, TextEditingController controller, Color color, {bool readOnly = false}) {
-  bool deveCentralizar = label == "Mês Ativo" || label == "Texto da Aba";
-  
+Widget _campoAdmin(String label, TextEditingController controller, Color color, {bool readOnly = false, VoidCallback? onDelete}) {
   return Card(
-    child: Container(
+    child: Padding(
       padding: const EdgeInsets.all(8.0),
-      child: Column(
-        // 2. Mudamos o alinhamento da Coluna baseado na regra
-        crossAxisAlignment: deveCentralizar ? CrossAxisAlignment.center : CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
+      child: Row(
         children: [
-          Text(
-            label.toUpperCase(),
-            // 3. Centralizamos o alinhamento do próprio texto do rótulo
-            textAlign: deveCentralizar ? TextAlign.center : TextAlign.left,
-            style: TextStyle(
-              fontSize: 10,
-              color: color,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 0.5,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label.toUpperCase(), style: TextStyle(fontSize: 10, color: color, fontWeight: FontWeight.bold)),
+                TextField(
+                  controller: controller,
+                  readOnly: readOnly,
+                  decoration: const InputDecoration(border: InputBorder.none, isDense: true),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 4),
-          TextField(
-            controller: controller,
-            readOnly: readOnly,
-            // 4. Mantemos a sua lógica de centralizar o valor
-            textAlign: deveCentralizar ? TextAlign.center : TextAlign.right,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
-              color: const Color.fromARGB(255, 49, 49, 49),
+          if (onDelete != null && !readOnly)
+            IconButton(
+              icon: const Icon(Icons.delete_forever, color: Colors.red),
+              onPressed: () {
+                setState(() => controller.clear());
+                onDelete();
+              },
             ),
-            decoration: const InputDecoration(
-              border: InputBorder.none,
-              isDense: true,
-              contentPadding: EdgeInsets.symmetric(vertical: 2),
-            ),
-          ),
         ],
       ),
     ),
